@@ -15,6 +15,7 @@ export default function BookingForm({initialRoomId, initialDate}) {
   const [weeks, setWeeks] = useState(4);
   const [conflictModal, setConflictModal] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [canJoinWaitlist, setCanJoinWaitlist] = useState(false);
   const [message, setMessage] = useState('');
   const [isError, setIsError] = useState(false);
 
@@ -61,6 +62,7 @@ export default function BookingForm({initialRoomId, initialDate}) {
     setSubmitting(true);
     setMessage('');
     setIsError(false);
+    setCanJoinWaitlist(false);
     try {
       const payload = {
         ...form,
@@ -88,6 +90,9 @@ export default function BookingForm({initialRoomId, initialDate}) {
       if (!response.ok) {
         setIsError(true);
         setMessage(result.error || 'Không thể đặt phòng');
+        if (response.status === 409 && !repeatWeekly) {
+          setCanJoinWaitlist(true);
+        }
         return;
       }
 
@@ -101,6 +106,46 @@ export default function BookingForm({initialRoomId, initialDate}) {
       setConflictModal(null);
       setIsError(true);
       setMessage('Có lỗi xảy ra khi đặt phòng');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const joinWaitlist = async () => {
+    const validationError = validateForm();
+    if (validationError) {
+      setIsError(true);
+      setMessage(validationError);
+      return;
+    }
+    setSubmitting(true);
+    setMessage('');
+    setIsError(false);
+    try {
+      const response = await fetch('/api/waitlist', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({
+          roomId: form.roomId,
+          owner: form.owner,
+          title: form.title.trim(),
+          date: form.date,
+          startTime: form.startTime,
+          endTime: form.endTime,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setIsError(true);
+        setMessage(result.error || 'Không thể vào danh sách chờ');
+        return;
+      }
+      setCanJoinWaitlist(false);
+      setIsError(false);
+      setMessage(`Đã vào danh sách chờ (vị trí #${result.item.position})`);
+    } catch {
+      setIsError(true);
+      setMessage('Có lỗi xảy ra khi đăng ký danh sách chờ');
     } finally {
       setSubmitting(false);
     }
@@ -186,6 +231,16 @@ export default function BookingForm({initialRoomId, initialDate}) {
           <button type="submit" className="btn-primary" disabled={submitting}>
             {submitting ? 'Đang đặt...' : 'Đặt phòng'}
           </button>
+          {canJoinWaitlist && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={submitting}
+              onClick={joinWaitlist}
+            >
+              Vào danh sách chờ
+            </button>
+          )}
         </div>
         {message && <p className={`feedback ${isError ? 'error' : 'success'}`}>{message}</p>}
       </form>
