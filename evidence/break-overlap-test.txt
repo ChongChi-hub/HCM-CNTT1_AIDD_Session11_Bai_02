@@ -1,0 +1,70 @@
+
+> test
+> node --test
+
+✔ đặt được một lịch hợp lệ (176.71975ms)
+✔ giờ kết thúc không sau giờ bắt đầu thì bị từ chối (2.958209ms)
+✔ đặt chồng giờ cùng phòng bị từ chối (8.346917ms)
+✔ hai lịch liền kề đều được nhận (10.790583ms)
+✔ chuỗi lặp trùng một tuần thì báo ngày trùng, chưa lưu gì (12.097709ms)
+✔ đặt lặp 3 tuần tạo đúng 3 buổi cách nhau 7 ngày (4.025208ms)
+✔ hủy lịch chỉ đổi trạng thái, không xóa dòng (12.038542ms)
+✔ hủy lịch không tồn tại trả 404 (5.472875ms)
+✔ không cho vào danh sách chờ khi phòng đang trống (187.464167ms)
+✖ xếp hàng chờ theo thứ tự FIFO và tự chuyển lượt khi lịch đang đặt bị hủy (25.280458ms)
+✖ không bao giờ chuyển lượt nếu còn lịch Đã đặt khác chồng giờ (20.399375ms)
+✔ rời hàng chờ giữ lịch sử và không được tự động đặt khi có người hủy (11.77675ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 10
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 365.199833
+
+✖ failing tests:
+
+test at tests/waiting-list.test.js:21:1
+✖ xếp hàng chờ theo thứ tự FIFO và tự chuyển lượt khi lịch đang đặt bị hủy (25.280458ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      1,
+  +   2
+    ]
+  
+      at TestContext.<anonymous> (file:///Users/trongtri/Documents/AI_Driven/Session_11/bai_02/homework-session-11-bank/starter-booking-app/tests/waiting-list.test.js:44:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1127:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:789:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 1, 2 ],
+    expected: [ 1 ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests/waiting-list.test.js:60:1
+✖ không bao giờ chuyển lượt nếu còn lịch Đã đặt khác chồng giờ (20.399375ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + [
+  +   3
+  + ]
+  - []
+  
+      at TestContext.<anonymous> (file:///Users/trongtri/Documents/AI_Driven/Session_11/bai_02/homework-session-11-bank/starter-booking-app/tests/waiting-list.test.js:76:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1127:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:789:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 3 ],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
