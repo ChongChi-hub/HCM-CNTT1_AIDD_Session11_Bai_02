@@ -98,6 +98,112 @@ createServer(async (request, response) => {
     return send(response, 200, rows);
   }
 
+  if (request.method === 'GET' && url.pathname === '/api/waitlist') {
+    const owner = url.searchParams.get('owner');
+    const roomIdParam = url.searchParams.get('roomId');
+    const dateParam = url.searchParams.get('date');
+
+    const conditions = [];
+    const params = [];
+    if (owner) {
+      conditions.push('w.owner = ?');
+      params.push(owner);
+    }
+    if (roomIdParam) {
+      conditions.push('w.room_id = ?');
+      params.push(Number(roomIdParam));
+    }
+    if (dateParam) {
+      conditions.push('w.date = ?');
+      params.push(dateParam);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db.prepare(`
+      SELECT w.id, w.room_id AS roomId, r.name AS roomName, w.owner, w.title, w.date,
+             w.start_time AS startTime, w.end_time AS endTime, w.status,
+             w.promoted_booking_id AS promotedBookingId, w.created_at AS createdAt
+      FROM waiting_list w
+      JOIN rooms r ON r.id = w.room_id
+      ${whereClause}
+      ORDER BY w.id ASC
+    `).all(...params);
+
+    const posStmt = db.prepare(`
+      SELECT COUNT(*) AS pos
+      FROM waiting_list
+      WHERE room_id = ? AND date = ? AND status = 'waiting'
+        AND start_time < ? AND end_time > ? AND id <= ?
+    `);
+
+    const enriched = rows.map((row) => ({
+      ...row,
+      position: row.status === 'waiting'
+        ? posStmt.get(row.roomId, row.date, row.endTime, row.startTime, row.id).pos
+        : null,
+    }));
+    return send(response, 200, enriched);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/waitlist') {
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const {roomId, owner, title, date, startTime, endTime} = JSON.parse(raw);
+
+    const isValidDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date);
+    if (!roomId || !owner || !title || !isValidDate || !startTime || !endTime || endTime <= startTime) {
+      return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
+    }
+
+    const clash = db.prepare(
+      "SELECT id FROM bookings WHERE room_id = ? AND date = ? AND status = 'booked' AND start_time < ? AND end_time > ?",
+    ).get(roomId, date, endTime, startTime);
+    if (!clash) {
+      return send(response, 409, {error: 'Phòng đang trống trong khung giờ này, hãy đặt trực tiếp'});
+    }
+
+    const dup = db.prepare(
+      "SELECT id FROM waiting_list WHERE room_id = ? AND date = ? AND owner = ? AND start_time = ? AND end_time = ? AND status = 'waiting'",
+    ).get(roomId, date, owner, startTime, endTime);
+    if (dup) {
+      return send(response, 409, {error: 'Bạn đã có trong danh sách chờ cho khung giờ này'});
+    }
+
+    const result = db.prepare(
+      "INSERT INTO waiting_list (room_id, owner, title, date, start_time, end_time, status) VALUES (?, ?, ?, ?, ?, ?, 'waiting')",
+    ).run(roomId, owner, title, date, startTime, endTime);
+
+    const item = db.prepare(`
+      SELECT w.id, w.room_id AS roomId, r.name AS roomName, w.owner, w.title, w.date,
+             w.start_time AS startTime, w.end_time AS endTime, w.status,
+             w.promoted_booking_id AS promotedBookingId, w.created_at AS createdAt
+      FROM waiting_list w
+      JOIN rooms r ON r.id = w.room_id
+      WHERE w.id = ?
+    `).get(result.lastInsertRowid);
+
+    const pos = db.prepare(`
+      SELECT COUNT(*) AS pos
+      FROM waiting_list
+      WHERE room_id = ? AND date = ? AND status = 'waiting'
+        AND start_time < ? AND end_time > ? AND id <= ?
+    `).get(item.roomId, item.date, item.endTime, item.startTime, item.id).pos;
+
+    return send(response, 201, {ok: true, item: {...item, position: pos}});
+  }
+
+  const leaveMatch = url.pathname.match(/^\/api\/waitlist\/(\d+)\/leave$/);
+  if ((request.method === 'PATCH' || request.method === 'POST') && leaveMatch) {
+    const waitlistId = Number(leaveMatch[1]);
+    const existing = db.prepare('SELECT id, status FROM waiting_list WHERE id = ?').get(waitlistId);
+    if (!existing) return send(response, 404, {error: 'Không tìm thấy mục chờ'});
+    if (existing.status !== 'waiting') {
+      return send(response, 409, {error: 'Mục chờ không còn ở trạng thái đang chờ'});
+    }
+    db.prepare("UPDATE waiting_list SET status = 'left' WHERE id = ?").run(waitlistId);
+    return send(response, 200, {ok: true, id: waitlistId, status: 'left'});
+  }
+
   if (request.method === 'POST' && url.pathname === '/api/bookings') {
     let raw = '';
     for await (const chunk of request) raw += chunk;
@@ -193,29 +299,80 @@ createServer(async (request, response) => {
       if (parsed?.scope === 'following') scope = 'following';
     }
 
-    const existing = db.prepare('SELECT id, status, series_id AS seriesId, date FROM bookings WHERE id = ?').get(bookingId);
+    const existing = db.prepare(
+      'SELECT id, room_id AS roomId, date, start_time AS startTime, end_time AS endTime, status, series_id AS seriesId FROM bookings WHERE id = ?',
+    ).get(bookingId);
     if (!existing) return send(response, 404, {error: 'Không tìm thấy lịch đặt'});
 
-    let cancelledIds = [];
-    if (scope === 'following' && existing.seriesId) {
-      cancelledIds = db
-        .prepare("SELECT id FROM bookings WHERE series_id = ? AND date >= ? AND status = 'booked' ORDER BY date ASC, id ASC")
-        .all(existing.seriesId, existing.date)
-        .map((row) => row.id);
-      if (cancelledIds.length > 0) {
-        db.prepare("UPDATE bookings SET status = 'cancelled' WHERE series_id = ? AND date >= ? AND status = 'booked'").run(
-          existing.seriesId,
-          existing.date,
-        );
-      }
-    } else {
-      if (existing.status === 'booked') {
+    let cancelledRows = [];
+    const promotedWaitlistIds = [];
+
+    db.exec('BEGIN');
+    try {
+      if (scope === 'following' && existing.seriesId) {
+        cancelledRows = db
+          .prepare(
+            "SELECT id, room_id AS roomId, date, start_time AS startTime, end_time AS endTime FROM bookings WHERE series_id = ? AND date >= ? AND status = 'booked' ORDER BY date ASC, id ASC",
+          )
+          .all(existing.seriesId, existing.date);
+        if (cancelledRows.length > 0) {
+          db.prepare("UPDATE bookings SET status = 'cancelled' WHERE series_id = ? AND date >= ? AND status = 'booked'").run(
+            existing.seriesId,
+            existing.date,
+          );
+        }
+      } else if (existing.status === 'booked') {
         db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
-        cancelledIds = [bookingId];
+        cancelledRows = [{
+          id: existing.id,
+          roomId: existing.roomId,
+          date: existing.date,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+        }];
       }
+
+      const candidateStmt = db.prepare(`
+        SELECT id, room_id AS roomId, owner, title, date, start_time AS startTime, end_time AS endTime
+        FROM waiting_list
+        WHERE room_id = ? AND date = ? AND status = 'waiting' AND start_time < ? AND end_time > ?
+        ORDER BY id ASC
+      `);
+      const clashCheckStmt = db.prepare(
+        "SELECT id FROM bookings WHERE room_id = ? AND date = ? AND status = 'booked' AND start_time < ? AND end_time > ?",
+      );
+      const insertBookedStmt = db.prepare(
+        "INSERT INTO bookings (room_id, owner, title, date, start_time, end_time, status) VALUES (?, ?, ?, ?, ?, ?, 'booked')",
+      );
+      const markPromotedStmt = db.prepare(
+        "UPDATE waiting_list SET status = 'promoted', promoted_booking_id = ? WHERE id = ?",
+      );
+
+      for (const slot of cancelledRows) {
+        const candidates = candidateStmt.all(slot.roomId, slot.date, slot.endTime, slot.startTime);
+        for (const candidate of candidates) {
+          const stillClashes = clashCheckStmt.get(candidate.roomId, candidate.date, candidate.endTime, candidate.startTime);
+          if (stillClashes) continue;
+          const inserted = insertBookedStmt.run(
+            candidate.roomId,
+            candidate.owner,
+            candidate.title,
+            candidate.date,
+            candidate.startTime,
+            candidate.endTime,
+          );
+          markPromotedStmt.run(inserted.lastInsertRowid, candidate.id);
+          promotedWaitlistIds.push(candidate.id);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
 
-    return send(response, 200, {ok: true, id: bookingId, status: 'cancelled', cancelledIds});
+    const cancelledIds = cancelledRows.map((row) => row.id);
+    return send(response, 200, {ok: true, id: bookingId, status: 'cancelled', cancelledIds, promotedWaitlistIds});
   }
   if (url.pathname.startsWith('/api/')) {
     return send(response, 404, {error: 'Không tìm thấy'});
